@@ -1,0 +1,199 @@
+#ISM2411 Capstone — [Retail Store Sales] Analysis
+#Author: [Jake Hudson]
+#Date:   [11/6/26]
+
+#Business Questions:
+ # 1.  Which category drives the most revenue, and is it the same in every region?
+# 2.Which categories get returned most, and what do returns cost?
+#3. Do Corporate customers place bigger orders than Consumers?
+
+#AI Disclosure: I used the VS Code co-pilot to occasionally fix errors and rework certain lines of code if I wasn't exactly sure how to write them.
+
+
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# ── 1. LOAD ───────────────────────────────────────────────────
+DATA_FILE = "data/capstone_retail.csv"   # ← your dataset's file
+df = pd.read_csv(DATA_FILE)
+print("Raw shape:", df.shape)
+print(df.head())
+df.info()
+print(df.isnull().sum())
+
+# ── 2. CLEAN ──────────────────────────────────────────────────
+
+
+# Standardize column names- 
+df.columns = df.columns.str.lower().str.replace(" ", "_")
+
+# Drop rows missing essential identifiers
+# Reason: cannot attribute revenue without an order date
+df = df.dropna(subset=["order_date"])
+
+# Parse order_date — coerce bad dates to NaT
+df["order_date"] = pd.to_datetime(df["order_date"], errors="coerce")
+
+# Fix unit_price: strip "$" and ",", convert to float
+df["unit_price"] = df["unit_price"].str.replace("$", "", regex=False)
+df["unit_price"] = df["unit_price"].str.replace(",", "", regex=False).astype(float)
+
+# Exclude returns (negative unit_price)
+# Reason: question focuses on forward sales; returns analyzed separately
+df = df[df["unit_price"] >= 0]
+
+# Remove impossible values that describe() reveals
+# Reason: a quantity of 9999 is a placeholder someone typed, not a real order
+df = df[df["quantity_sold"] != 9999]
+
+# Fill missing quantity_sold with median (low %, aggregate impact minimal)
+df["quantity_sold"] = df["quantity_sold"].fillna(df["quantity_sold"].median())
+
+# Fix category typos: case and spaces first, then the misspellings
+# that value_counts() shows
+df["product_category"] = df["product_category"].str.strip().str.title()
+df["product_category"] = df["product_category"].replace(
+    {"Electronix": "Electronics", "Furnitu Re": "Furniture"}
+)
+
+# Remove duplicates
+df = df.drop_duplicates()
+print("Clean shape:", df.shape)
+
+
+# ── 3. DERIVED COLUMNS ────────────────────────────────────────
+df["revenue"] = df["unit_price"] * df["quantity_sold"]
+df["month"] = df["order_date"].dt.month
+df["quarter"] = df["order_date"].dt.quarter
+
+# ── 4. DESCRIPTIVE SUMMARY ───────────────────────────────────
+print("\nDescriptive stats (clean):")
+print(df.describe())
+print("\nRevenue by region:")
+print(df.groupby("region")["revenue"].sum().sort_values(ascending=False))
+
+# ── 5. BUSINESS QUESTION 1 ────────────────────────────────────
+# Which category drives the most revenue, and is it the same in every region?
+category_revenue = df.groupby("product_category")["revenue"].sum().sort_values(ascending=False)
+category_region_revenue = (
+    df.groupby(["region", "product_category"])["revenue"].sum().reset_index()
+)
+regional_leaders = category_region_revenue.loc[
+    category_region_revenue.groupby("region")["revenue"].idxmax()
+]
+
+print("\nRevenue by category:")
+print(category_revenue)
+print("\nTop revenue category in each region:")
+print(regional_leaders[["region", "product_category", "revenue"]])
+
+plt.figure(figsize=(11, 6))
+sns.barplot(
+    data=category_region_revenue,
+    x="region",
+    y="revenue",
+    hue="product_category",
+)
+plt.title("Revenue by Product Category and Region")
+plt.xlabel("Region")
+plt.ylabel("Revenue ($)")
+plt.legend(title="Product Category", bbox_to_anchor=(1.02, 1), loc="upper left")
+plt.tight_layout()
+plt.savefig("charts/q1_revenue_by_category_and_region.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+# Electronics generates the most overall revenue and is also the top category in every region.
+
+# ── 6. BUSINESS QUESTION 2 ────────────────────────────────────
+# Which categories get returned most, and what do returns cost?
+
+#Reload the source data so returns are included
+raw_returns = pd.read_csv(DATA_FILE)
+raw_returns.columns = raw_returns.columns.str.lower().str.replace(" ", "_")
+
+# Convert currency and missing quantities into values suitable for analysis
+raw_returns["unit_price"] = raw_returns["unit_price"].str.replace("$", "", regex=False)
+raw_returns["unit_price"] = raw_returns["unit_price"].str.replace(",", "", regex=False).astype(float)
+raw_returns["quantity_sold"] = raw_returns["quantity_sold"].fillna(
+    raw_returns["quantity_sold"].median()
+)
+# Standardize category labels before grouping
+raw_returns["product_category"] = raw_returns["product_category"].str.strip().str.title()
+raw_returns["product_category"] = raw_returns["product_category"].replace(
+    {"Electronix": "Electronics", "Furnitu Re": "Furniture"}
+)
+
+#Negative prices represent returns; exclude the 9999 placeholder quantity
+raw_returns = raw_returns[(raw_returns["unit_price"] < 0) & (raw_returns["quantity_sold"] != 9999)]
+
+# Calculate the absolute dollar cost for each returned order
+raw_returns["return_cost"] = raw_returns["unit_price"].abs() * raw_returns["quantity_sold"]
+
+# Count return orders and sum return cost for each category
+return_orders = (
+    raw_returns.groupby("product_category")
+    .agg(
+        return_orders=("product_category", "size"),
+        return_cost=("return_cost", "sum"),
+    )
+    .sort_values("return_orders", ascending=False)
+)
+print("\nReturns analysis:")
+print(return_orders)
+
+plt.figure(figsize=(11, 6))
+sns.barplot(
+    data=return_orders,
+    x="product_category",
+    y="return_orders",
+    hue="product_category",
+)
+plt.title("Return Orders by Product Category")
+plt.xlabel("Product Category")
+plt.ylabel("Return Orders")
+plt.legend(title="Product Category", bbox_to_anchor=(1.02, 1), loc="upper left")
+plt.tight_layout()
+plt.savefig("charts/q2_return_orders_by_category.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+# Furniture has the most return orders (55), followed by Office Supplies (20).
+# Furniture also produces the largest return cost at $22,364.53.
+
+# ── 7. BUSINESS QUESTION 3 ────────────────────────────────────
+# Do Corporate customers place bigger orders than Consumers?
+
+# Keep only the two segments being compared
+order_segments = df[df["customer_segment"].isin(["Corporate", "Consumer"])].copy()
+
+# Calculate average order size and revenue so we compare spending fairly
+segment_summary = order_segments.groupby("customer_segment").agg(
+    average_quantity=("quantity_sold", "mean"),
+    average_revenue=("revenue", "mean"),
+    order_count=("revenue", "size"),
+).reset_index()
+
+print("\nCorporate vs. Consumer order size:")
+print(segment_summary)
+
+# Bar charts make revenue differences easy to spot
+plt.figure(figsize=(8, 6))
+sns.barplot(
+    data=segment_summary,
+    x="customer_segment",
+    y="average_revenue",
+    hue="customer_segment",
+    legend=False,
+)
+plt.title("Average Order Revenue: Corporate vs. Consumer")
+plt.xlabel("Customer Segment")
+plt.ylabel("Average Revenue ($)")
+plt.tight_layout()
+plt.savefig("charts/q3_average_order_revenue.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+# Corporate orders have higher average revenue and quantity, so they look bigger.
+
+# ── 8. SAVE CLEAN DATA ────────────────────────────────────────
+df.to_csv("data/clean_data.csv", index=False)
+print("\nCapstone complete. Clean data saved to data/clean_data.csv")
